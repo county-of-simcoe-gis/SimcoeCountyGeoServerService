@@ -3,3 +3,5 @@
 /.vs
 /GeoServerService/publish
 /GeoServerService/GeoServerService_TemporaryKey.pfx
+*.pfx
+/GeoServerService/.vs

@@ -44,6 +44,8 @@ namespace CustomService
         System.Diagnostics.EventLog eventLog1 = new System.Diagnostics.EventLog();
         Timer timer = new Timer();
         int eventId = 1;
+        const int ShutdownTimeoutMs = 60000;
+        volatile bool isStopping;
 
         public CustomService()
         {
@@ -64,8 +66,6 @@ namespace CustomService
             serviceStatus.dwCurrentState = ServiceState.SERVICE_START_PENDING;
             serviceStatus.dwWaitHint = 100000;
             SetServiceStatus(this.ServiceHandle, ref serviceStatus);
-            if (Properties.Settings.Default.MonitorDelay != null && Properties.Settings.Default.MonitorDelay > 0)
-                timer.Start();
             String workingDirectory = Properties.Settings.Default.WorkingDir;
             String startupBat = Properties.Settings.Default.StartupPath;
             String serviceName = Properties.Settings.Default.ServiceName;
@@ -108,6 +108,7 @@ namespace CustomService
                     // Set up a timer that triggers every minute.
                     timer.Interval = Properties.Settings.Default.MonitorDelay; // 60 seconds
                     timer.Elapsed += new ElapsedEventHandler(this.OnTimer);
+                    timer.Start();
                 }
                 // Update the service state to Running.
                 serviceStatus.dwCurrentState = ServiceState.SERVICE_RUNNING;
@@ -120,10 +121,14 @@ namespace CustomService
         protected override void OnStop()
         {
  
+            isStopping = true;
+            timer.Stop();
+
             // Update the service state to Stop Pending.
             ServiceStatus serviceStatus = new ServiceStatus();
             serviceStatus.dwCurrentState = ServiceState.SERVICE_STOP_PENDING;
             serviceStatus.dwWaitHint = 100000;
+            serviceStatus.dwCheckPoint = 1;
             SetServiceStatus(this.ServiceHandle, ref serviceStatus);
             String workingDirectory = Properties.Settings.Default.WorkingDir;
             String shutdownBat = Properties.Settings.Default.ShutdownPath;
@@ -131,31 +136,55 @@ namespace CustomService
 
             try
             {
-                eventLog1.WriteEntry("Stopping " + serviceName);
+                SafeLog("Stopping " + serviceName);
 
                 Console.WriteLine(shutdownBat);
 
-                Process myProcess = new Process();
-                myProcess.StartInfo.UseShellExecute = true;
-                myProcess.StartInfo.FileName = shutdownBat;
-                myProcess.StartInfo.CreateNoWindow = true;
-                myProcess.StartInfo.WorkingDirectory = workingDirectory;
-                myProcess.Start();
+                using (Process myProcess = new Process())
+                {
+                    myProcess.StartInfo.UseShellExecute = true;
+                    myProcess.StartInfo.FileName = shutdownBat;
+                    myProcess.StartInfo.CreateNoWindow = true;
+                    myProcess.StartInfo.WorkingDirectory = workingDirectory;
+                    myProcess.Start();
+
+                    // Wait for the script, but don't let a hung script block the stop indefinitely.
+                    if (!myProcess.WaitForExit(ShutdownTimeoutMs))
+                        SafeLog("Shutdown script did not exit within " + ShutdownTimeoutMs + " ms: " + shutdownBat, EventLogEntryType.Warning);
+                }
             }
             catch (Exception e)
             {
-                eventLog1.WriteEntry(e.ToString());
-                throw;
+                SafeLog(e.ToString(), EventLogEntryType.Error);
+            }
+            finally
+            {
+                // Always report Stopped so the service never stays in Stopping.
+                serviceStatus.dwCurrentState = ServiceState.SERVICE_STOPPED;
+                serviceStatus.dwCheckPoint = 0;
+                serviceStatus.dwWaitHint = 0;
+                SetServiceStatus(this.ServiceHandle, ref serviceStatus);
             }
 
-            // Update the service state to Stopped.
-            serviceStatus.dwCurrentState = ServiceState.SERVICE_STOPPED;
-            SetServiceStatus(this.ServiceHandle, ref serviceStatus);
+        }
 
+        // Logging must never prevent the service from reporting its state.
+        void SafeLog(string message, EventLogEntryType type = EventLogEntryType.Information)
+        {
+            try
+            {
+                eventLog1.WriteEntry(message, type);
+            }
+            catch
+            {
+            }
         }
 
         public void OnTimer(object sender, ElapsedEventArgs args)
         {
+            if (isStopping)
+                return;
+
             //Run Monitoring Task
             String workingDirectory = Properties.Settings.Default.WorkingDir;
             String monitorBat = Properties.Settings.Default.MonitorPath;
@@ -163,21 +192,23 @@ namespace CustomService
 
             try
             {
-                eventLog1.WriteEntry("Running Monitor Process " + serviceName);
+                SafeLog("Running Monitor Process " + serviceName);
 
                 Console.WriteLine(monitorBat);
 
-                Process myProcess = new Process();
-                myProcess.StartInfo.UseShellExecute = true;
-                myProcess.StartInfo.FileName = monitorBat;
-                myProcess.StartInfo.CreateNoWindow = true;
-                myProcess.StartInfo.WorkingDirectory = workingDirectory;
-                myProcess.Start();
+                using (Process myProcess = new Process())
+                {
+                    myProcess.StartInfo.UseShellExecute = true;
+                    myProcess.StartInfo.FileName = monitorBat;
+                    myProcess.StartInfo.CreateNoWindow = true;
+                    myProcess.StartInfo.WorkingDirectory = workingDirectory;
+                    myProcess.Start();
+                }
             }
             catch (Exception e)
             {
-                eventLog1.WriteEntry(e.ToString());
-                throw;
+                // Not rethrown: an exception on the timer thread would terminate the service process.
+                SafeLog(e.ToString(), EventLogEntryType.Error);
             }
         }
     }
