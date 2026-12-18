@@ -66,7 +66,7 @@ Restart the service after changing the configuration file.
 
 - **Start:** The service checks that `StartupPath` and `WorkingDir` exist. If either is missing, it logs an error and fails to start. Otherwise it runs `StartupPath` and reports Running. It does not wait for GeoServer to finish starting.
 - **Monitor:** If `MonitorDelay` is greater than `0`, the service runs `MonitorPath` on that interval while it is running. The service does not check the script's output or exit code.
-- **Stop:** The service runs `ShutdownPath` and waits up to 60 seconds for it to finish. If it takes longer, a warning is logged and the service still reports Stopped.
+- **Stop:** The service runs `ShutdownPath` hidden and with no input, so a `pause` in the script returns instead of blocking. It waits up to 60 seconds for the script to finish, then logs the script's exit code and output to the Application log. If it takes longer, a warning is logged and the service still reports Stopped.
 
 ## Uninstall
 

@@ -45,6 +45,7 @@ namespace CustomService
         Timer timer = new Timer();
         int eventId = 1;
         const int ShutdownTimeoutMs = 60000;
+        const int SERVICE_WIN32_OWN_PROCESS = 0x00000010;
         volatile bool isStopping;
 
         public CustomService()
@@ -126,6 +127,7 @@ namespace CustomService
 
             // Update the service state to Stop Pending.
             ServiceStatus serviceStatus = new ServiceStatus();
+            serviceStatus.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
             serviceStatus.dwCurrentState = ServiceState.SERVICE_STOP_PENDING;
             serviceStatus.dwWaitHint = 100000;
             serviceStatus.dwCheckPoint = 1;
@@ -134,23 +136,31 @@ namespace CustomService
             String shutdownBat = Properties.Settings.Default.ShutdownPath;
             String serviceName = Properties.Settings.Default.ServiceName;
 
+            String outputPath = null;
             try
             {
                 SafeLog("Stopping " + serviceName);
 
                 Console.WriteLine(shutdownBat);
 
+                outputPath = Path.GetTempFileName();
                 using (Process myProcess = new Process())
                 {
-                    myProcess.StartInfo.UseShellExecute = true;
-                    myProcess.StartInfo.FileName = shutdownBat;
+                    myProcess.StartInfo.UseShellExecute = false;
+                    myProcess.StartInfo.FileName = "cmd.exe";
+                    myProcess.StartInfo.Arguments = "/d /c \"\"" + shutdownBat + "\" > \"" + outputPath + "\" 2>&1\"";
                     myProcess.StartInfo.CreateNoWindow = true;
+                    myProcess.StartInfo.RedirectStandardInput = true;
                     myProcess.StartInfo.WorkingDirectory = workingDirectory;
                     myProcess.Start();
+                    // Closing stdin lets a "pause" in the script return; a service has no one to press a key.
+                    myProcess.StandardInput.Close();
 
                     // Wait for the script, but don't let a hung script block the stop indefinitely.
-                    if (!myProcess.WaitForExit(ShutdownTimeoutMs))
-                        SafeLog("Shutdown script did not exit within " + ShutdownTimeoutMs + " ms: " + shutdownBat, EventLogEntryType.Warning);
+                    if (myProcess.WaitForExit(ShutdownTimeoutMs))
+                        SafeLog("Shutdown script exited with code " + myProcess.ExitCode + ":\r\n" + ReadScriptOutput(outputPath));
+                    else
+                        SafeLog("Shutdown script did not exit within " + ShutdownTimeoutMs + " ms: " + shutdownBat + "\r\n" + ReadScriptOutput(outputPath), EventLogEntryType.Warning);
                 }
             }
             catch (Exception e)
@@ -159,6 +169,11 @@ namespace CustomService
             }
             finally
             {
+                if (outputPath != null)
+                {
+                    try { File.Delete(outputPath); } catch { }
+                }
+
                 // Always report Stopped so the service never stays in Stopping.
                 serviceStatus.dwCurrentState = ServiceState.SERVICE_STOPPED;
                 serviceStatus.dwCheckPoint = 0;
@@ -166,6 +181,19 @@ namespace CustomService
                 SetServiceStatus(this.ServiceHandle, ref serviceStatus);
             }
 
+        }
+
+        // Returns what the shutdown script printed, or an empty string if the output file cannot be read.
+        string ReadScriptOutput(string path)
+        {
+            try
+            {
+                return File.ReadAllText(path);
+            }
+            catch
+            {
+                return String.Empty;
+            }
         }
 
         // Logging must never prevent the service from reporting its state.
